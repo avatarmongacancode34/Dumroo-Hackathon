@@ -29,7 +29,9 @@
     if (!res.ok) {
       const msg = data.detail || `${res.status} ${res.statusText}`;
       showBanner(`Error: ${msg}`, "error");
-      throw new Error(msg);
+      const err = new Error(msg);
+      err.status = res.status;
+      throw err;
     }
     return data;
   }
@@ -163,34 +165,55 @@
   function startPolling(taskId) {
     stopPolling();
     selectedTaskId = taskId;
+    let pollErrors = 0;
+    const MAX_POLL_ERRORS = 3;
     $("poll-status").textContent = `Polling ${taskId}...`;
     pollTimer = setInterval(async () => {
       try {
         const task = await api(`/admin/tasks/${encodeURIComponent(taskId)}`);
+        pollErrors = 0;
         await loadState(taskId);
         renderTaskTrace(task);
         if (TERMINAL.has(task.status)) {
           stopPolling();
           showBanner(`Async task ${taskId} finished (${task.status}).`, "info");
         }
-      } catch (_) { stopPolling(); }
+      } catch (err) {
+        pollErrors += 1;
+        if (err?.status || pollErrors >= MAX_POLL_ERRORS) {
+          stopPolling();
+          showBanner(`Polling failed for ${taskId}: ${err?.message || "network error"}`, "error");
+        } else {
+          $("poll-status").textContent = `Polling ${taskId} (retry ${pollErrors}/${MAX_POLL_ERRORS})...`;
+        }
+      }
     }, 400);
   }
 
   async function runTask(runAsync) {
     clearBanner();
     const delay = Number($("step-delay").value) || 0;
-    const res = await api("/admin/tasks/run", {
-      method: "POST",
-      body: { raw_invoice: $("invoice-text").value, step_delay: delay, run_async: runAsync },
-    });
-    if (runAsync && res.task_id) {
+    let res;
+    try {
+      res = await api("/admin/tasks/run", {
+        method: "POST",
+        body: { raw_invoice: $("invoice-text").value, step_delay: delay, run_async: runAsync },
+      });
+    } catch (_) {
+      return;
+    }
+    if (res.status === "blocked" || (runAsync && !res.started)) {
+      await loadState(res.task_id || null);
+      showBanner(`Task intake blocked: ${res.reason || "rejected"}`, "error");
+      return;
+    }
+    if (runAsync && res.started && res.task_id) {
       showBanner(`Started ${res.task_id} (delay ${delay}s). Pause any active agent now to test failover.`, "info");
       await loadState(res.task_id);
       startPolling(res.task_id);
     } else {
       await loadState(res.task_id || null);
-      if (res.status === "blocked") showBanner(`Task intake blocked: ${res.reason}`, "error");
+      if (res.status === "manual_triage") showBanner(`Task routed to manual_triage: ${res.reason || "invalid DECLARED_AMOUNT"}`, "error");
     }
   }
 
@@ -275,9 +298,11 @@
 
   $("btn-tamper-demo").addEventListener("click", async () => {
     const res = await api("/admin/audit/tamper-demo", { method: "POST" });
+    const demoDetected = res.after_demo?.valid === false;
+    const mainIntact = res.main_audit_log?.valid === true;
     $("audit-status").className = "audit-status";
     $("audit-status").innerHTML = `
-      <div>${pill("TAMPER DETECTED IN DEMO TABLE", "red")} ${pill(res.main_audit_log.valid ? "MAIN LOG INTACT" : "MAIN LOG BROKEN", res.main_audit_log.valid ? "green" : "red")}</div>
+      <div>${pill(demoDetected ? "TAMPER DETECTED IN DEMO TABLE" : "NO TAMPER DETECTED IN DEMO TABLE", demoDetected ? "red" : "amber")} ${pill(mainIntact ? "MAIN LOG INTACT" : "MAIN LOG BROKEN", mainIntact ? "green" : "red")}</div>
       <div class="muted">Cloned ${esc(res.cloned_rows)} rows to <span class="mono">audit_log_tamper_demo</span> &rarr; altered seq <span class="mono">${esc(res.tampered.seq)}</span> (${esc(res.tampered.old_event_type)} &rarr; ${esc(res.tampered.new_event_type)}).</div>
       <div class="muted">Demo verify before: ${esc(res.before_demo.valid)} | after: ${esc(res.after_demo.valid)} (${esc(res.after_demo.reason)}). Main audit_log (${esc(res.main_audit_log.checked)} rows): valid=${esc(res.main_audit_log.valid)}.</div>
     `;

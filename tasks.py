@@ -29,7 +29,9 @@ from trust import TrustEngine
 
 
 def _parse_money_token(raw: str) -> Decimal:
-    cleaned = raw.strip().lstrip("$").replace(",", "")
+    cleaned = raw.strip()
+    if cleaned.startswith("$"):
+        cleaned = cleaned[1:].strip()
     if not cleaned:
         raise ValueError("empty monetary token")
     value = to_money(cleaned)
@@ -50,10 +52,12 @@ def parse_raw_invoice_anchors(raw_invoice: str) -> dict[str, Any]:
         "discount": Decimal("0.00"),
         "tax": Decimal("0.00"),
         "total": None,
+        "total_error": None,
         "line_items": [],
         "parse_errors": [],
     }
     declared_values: list[str] = []
+    total_values: list[str] = []
 
     for line in raw_invoice.splitlines():
         stripped = line.strip()
@@ -69,7 +73,9 @@ def parse_raw_invoice_anchors(raw_invoice: str) -> dict[str, Any]:
             anchors["bank_account"] = v
         elif k == "DECLARED_AMOUNT":
             declared_values.append(v)
-        elif k in ("SUBTOTAL", "DISCOUNT", "TAX", "TOTAL"):
+        elif k == "TOTAL":
+            total_values.append(v)
+        elif k in ("SUBTOTAL", "DISCOUNT", "TAX"):
             try:
                 anchors[k.lower()] = _parse_money_token(v)
             except ValueError:
@@ -98,6 +104,17 @@ def parse_raw_invoice_anchors(raw_invoice: str) -> dict[str, Any]:
             anchors["declared_amount"] = _parse_money_token(declared_values[0])
         except ValueError:
             anchors["declared_amount_error"] = "malformed_declared_amount"
+
+    if not total_values:
+        anchors["total_error"] = "missing_total"
+    elif len(total_values) > 1:
+        anchors["total_error"] = "duplicate_total"
+    else:
+        try:
+            anchors["total"] = _parse_money_token(total_values[0])
+        except ValueError:
+            anchors["total_error"] = "malformed_total"
+            anchors["parse_errors"].append("malformed_total")
     return anchors
 
 
@@ -163,16 +180,27 @@ class TaskManager:
 
             tid, now = task_id or f"task-{uuid.uuid4().hex[:10]}", utc_now_iso()
             anchors = parse_raw_invoice_anchors(raw_invoice)
+            decl_str = money_str(anchors["declared_amount"]) if anchors["declared_amount"] is not None else None
+            total_str = money_str(anchors["total"]) if anchors["total"] is not None else None
+            triage_reason: str | None = None
             if anchors["declared_amount"] is None:
-                reason = anchors["declared_amount_error"] or "invalid_declared_amount"
-                conn.execute(
-                    "INSERT INTO tasks (task_id, raw_invoice, declared_amount, status, reason, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?, ?)",
-                    (tid, raw_invoice, TaskStatus.MANUAL_TRIAGE.value, reason, now, now),
-                )
-                self.audit.log(conn, "MANUAL_TRIAGE", actor_id="coordinator_alpha", task_id=tid, details={"reason": reason})
-                return {"accepted": False, "task_id": tid, "status": TaskStatus.MANUAL_TRIAGE.value, "declared_amount": None, "reason": reason}
+                triage_reason = anchors["declared_amount_error"] or "invalid_declared_amount"
+            elif anchors["total"] is None:
+                triage_reason = anchors["total_error"] or "invalid_total"
+            elif anchors["declared_amount"] != anchors["total"]:
+                triage_reason = f"declared_amount_total_mismatch: DECLARED_AMOUNT={decl_str} != TOTAL={total_str}"
 
-            decl_str = money_str(anchors["declared_amount"])
+            if triage_reason is not None:
+                conn.execute(
+                    "INSERT INTO tasks (task_id, raw_invoice, declared_amount, status, reason, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (tid, raw_invoice, decl_str, TaskStatus.MANUAL_TRIAGE.value, triage_reason, now, now),
+                )
+                self.audit.log(
+                    conn, "MANUAL_TRIAGE", actor_id="coordinator_alpha", task_id=tid,
+                    details={"reason": triage_reason, "declared_amount": decl_str, "total": total_str},
+                )
+                return {"accepted": False, "task_id": tid, "status": TaskStatus.MANUAL_TRIAGE.value, "declared_amount": decl_str, "reason": triage_reason}
+
             conn.execute(
                 "INSERT INTO tasks (task_id, raw_invoice, declared_amount, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
                 (tid, raw_invoice, decl_str, TaskStatus.INTAKE.value, now, now),

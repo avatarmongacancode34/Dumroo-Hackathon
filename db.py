@@ -366,6 +366,12 @@ class Database:
             rows,
         )
 
+    def agent_count(self) -> int:
+        """Return the number of enrolled agents currently stored in SQLite."""
+        with self.read() as conn:
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM agents").fetchone()
+            return int(row["cnt"])
+
     def reset_db(self, public_keys: dict[str, str] | None = None) -> None:
         """Atomically clear all tables, reset autoincrement counters, and re-seed."""
         with self.transaction() as conn:

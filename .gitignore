@@ -6,6 +6,8 @@ venv/
 data/*.db
 data/*.db-wal
 data/*.db-shm
+data/*.keystore.json
+*.keystore.json
 .env
 *.pem
 *.key

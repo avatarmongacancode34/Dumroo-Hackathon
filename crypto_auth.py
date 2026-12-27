@@ -16,7 +16,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
     Ed25519PublicKey,
 )
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+    PublicFormat,
+)
 from pydantic import BaseModel
 
 from models import SignedEnvelope, money_str
@@ -63,6 +68,32 @@ def public_key_from_b64(b64_key: str) -> Ed25519PublicKey:
     if len(raw) != _ED25519_PUBLIC_KEY_LEN:
         raise ValueError(f"Expected {_ED25519_PUBLIC_KEY_LEN}-byte Ed25519 public key")
     return Ed25519PublicKey.from_public_bytes(raw)
+
+
+def keypair_to_private_b64(keypair: AgentKeyPair) -> str:
+    """Serialize raw 32-byte Ed25519 private key to base64 for local sidecar keystore only."""
+    raw_private = keypair.private_key.private_bytes(
+        encoding=Encoding.Raw,
+        format=PrivateFormat.Raw,
+        encryption_algorithm=NoEncryption(),
+    )
+    return base64.b64encode(raw_private).decode("ascii")
+
+
+def keypair_from_private_b64(b64_private_key: str) -> AgentKeyPair:
+    """Reconstruct an AgentKeyPair from a base64-encoded raw 32-byte Ed25519 private key."""
+    raw_private = base64.b64decode(b64_private_key.encode("ascii"), validate=True)
+    if len(raw_private) != _ED25519_PUBLIC_KEY_LEN:
+        raise ValueError(f"Expected {_ED25519_PUBLIC_KEY_LEN}-byte Ed25519 private key")
+    private_key = Ed25519PrivateKey.from_private_bytes(raw_private)
+    raw_public = private_key.public_key().public_bytes(
+        encoding=Encoding.Raw,
+        format=PublicFormat.Raw,
+    )
+    return AgentKeyPair(
+        private_key=private_key,
+        public_key_b64=base64.b64encode(raw_public).decode("ascii"),
+    )
 
 
 def _json_default(obj: Any) -> Any:

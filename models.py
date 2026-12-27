@@ -4,21 +4,31 @@ from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from enum import Enum
+import re
 from typing import Annotated, Any
 
 from pydantic import BaseModel, BeforeValidator, Field, PlainSerializer, field_validator
 
 MONEY_QUANT = Decimal("0.01")
+_VALID_MONEY_RE = re.compile(r"\A-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\Z")
 
 
 def to_money(value: Decimal | int | str | float) -> Decimal:
     """Convert a numeric or string value to a 2-dp Decimal using ROUND_HALF_UP."""
     if isinstance(value, bool):
         raise ValueError("Boolean is not a valid monetary amount")
-    try:
-        dec = value if isinstance(value, Decimal) else Decimal(str(value).strip())
-    except (InvalidOperation, ValueError) as exc:
-        raise ValueError(f"Invalid monetary amount: {value!r}") from exc
+    if isinstance(value, str):
+        raw = value.strip()
+        if not _VALID_MONEY_RE.fullmatch(raw):
+            raise ValueError(f"Invalid monetary amount: {value!r}")
+        dec = Decimal(raw.replace(",", ""))
+    elif isinstance(value, Decimal):
+        dec = value
+    else:
+        try:
+            dec = Decimal(str(value).strip())
+        except (InvalidOperation, ValueError) as exc:
+            raise ValueError(f"Invalid monetary amount: {value!r}") from exc
     if not dec.is_finite():
         raise ValueError(f"Non-finite monetary amount: {value!r}")
     return dec.quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
