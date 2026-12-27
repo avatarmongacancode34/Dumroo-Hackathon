@@ -1,1 +1,13 @@
-
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+data/*.db
+data/*.db-wal
+data/*.db-shm
+.env
+*.pem
+*.key
+.DS_Store
+!data/.gitkeep
